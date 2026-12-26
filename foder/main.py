@@ -806,22 +806,35 @@ def _render_response(token_gen, cbs: "REPLCallbacks | None" = None) -> str:
 
 # ── Session ────────────────────────────────────────────────────────────────────
 
+def _session_file() -> Path:
+    """Return a workspace-scoped session history file under ~/.foder/sessions/."""
+    import hashlib
+    ws_key = str(config.WORKSPACE.resolve())
+    digest = hashlib.sha256(ws_key.encode("utf-8", errors="replace")).hexdigest()[:16]
+    return _HISTORY_DIR / "sessions" / f"{digest}.json"
+
+
 def _load_session() -> list:
     try:
-        if _HISTORY_FILE.exists():
-            data=json.loads(_HISTORY_FILE.read_text(encoding="utf-8"))
-            if isinstance(data,list): return data[-_MAX_SAVED_MESSAGES:]
-    except Exception: pass
+        path = _session_file()
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data[-_MAX_SAVED_MESSAGES:]
+    except Exception:
+        pass
     return []
+
 
 def _save_session(history: list) -> None:
     try:
-        _HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+        path = _session_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
         clean = [
             m for m in history[-_MAX_SAVED_MESSAGES:]
             if m.get("content") and not str(m.get("content")).startswith("[llm error]") and str(m.get("content")) != "[interrupted]"
         ]
-        _HISTORY_FILE.write_text(
+        path.write_text(
             json.dumps(clean, ensure_ascii=False), encoding="utf-8")
     except Exception:
         pass
@@ -1282,7 +1295,36 @@ def _handle_review(target: str, history: list) -> None:
     console.print()
     console.print(Rule(f"[{_DIM}]  code review: {target}  [/{_DIM}]", style=_A5))
     console.print()
-    _run_agent_turn(review_prompt, history)
+    from foder.llm import chat_stream, LLMError
+    try:
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You are a senior code reviewer. Provide a clear, actionable code review. "
+                    "You are in READ-ONLY mode: do NOT emit tool calls and do NOT modify any files."
+                ),
+            },
+            {"role": "user", "content": review_prompt},
+        ]
+        label = Text(); label.append("  ◆ ", style=_A3); label.append("foder  ", style=_A1)
+        console.print(label, end="")
+        collected: list[str] = []
+        for token in chat_stream(messages):
+            console.print(token, end="", markup=False)
+            collected.append(token)
+        console.print()
+        full = "".join(collected).strip()
+        if full:
+            history.append({"role": "user", "content": f"[review] {target}"})
+            history.append({"role": "assistant", "content": full})
+            _save_session(history)
+    except KeyboardInterrupt:
+        console.print(Text("\n  cancelled", style=_DIM))
+    except LLMError as e:
+        console.print(f"\n  [{_ERR}]{e}[/{_ERR}]")
+    console.print()
+    console.print(Rule(style=_A5))
 
 
 # ── /explain handler ───────────────────────────────────────────────────────────
@@ -1602,8 +1644,12 @@ def _handle_test(target: str, history: list) -> None:
     if truncated:
         out_text.append(f"\n  ... {truncated} more lines (run tests manually for full output)\n", style=_DIM)
 
-    border = "red" if had_failures else _A4
-    title_text = f"[{_ERR}]FAILED[/{_ERR}]" if had_failures else f"[{_OK}]PASSED[/{_OK}]"
+    is_unavailable = output.lstrip().startswith("[test]") and not had_failures
+    border = "red" if had_failures else (_A5 if is_unavailable else _A4)
+    title_text = (
+        f"[{_ERR}]FAILED[/{_ERR}]" if had_failures else
+        (f"[{_DIM}]UNAVAILABLE[/{_DIM}]" if is_unavailable else f"[{_OK}]PASSED[/{_OK}]")
+    )
     console.print(Panel(out_text, border_style=border, padding=(0,1),
                         title=title_text, title_align="left"))
 
@@ -1697,6 +1743,7 @@ def _handle_doctor() -> None:
 
 def _handle_compress(history: list) -> None:
     from foder.commands import cmd_compress_prompt
+    from foder.llm import chat_stream, LLMError
 
     if len(history) < 4:
         console.print(f"  [{_DIM}]not enough history to compress[/{_DIM}]"); return
@@ -1705,8 +1752,31 @@ def _handle_compress(history: list) -> None:
     console.print(f"  [{_DIM}]compressing {len(history)} messages...[/{_DIM}]")
     console.print()
 
-    prompt  = cmd_compress_prompt(history)
-    summary = _run_agent_turn(prompt, [])   # fresh history — don't pollute
+    prompt = cmd_compress_prompt(history)
+    summary = ""
+    try:
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You summarize software engineering conversations concisely. "
+                    "Do NOT execute tasks, do NOT emit tool calls, and do NOT write code files."
+                ),
+            },
+            {"role": "user", "content": prompt},
+        ]
+        collected: list[str] = []
+        for token in chat_stream(messages):
+            console.print(token, end="", markup=False)
+            collected.append(token)
+        console.print()
+        summary = "".join(collected).strip()
+    except KeyboardInterrupt:
+        console.print(Text("\n  cancelled", style=_DIM))
+        return
+    except LLMError as e:
+        console.print(f"\n  [{_ERR}]{e}[/{_ERR}]")
+        return
 
     if summary and not summary.startswith("[llm error]"):
         # Replace history with a single compressed context message

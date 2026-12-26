@@ -335,6 +335,26 @@ _TEST_RUNNERS: dict[str, tuple[str, list[str]]] = {
 }
 
 
+_MISSING_RUNNER_PATTERNS = (
+    "no module named pytest",
+    "pytest: command not found",
+    "pytest: not found",
+    "jest: command not found",
+    "jest: not found",
+    "vitest: command not found",
+    "vitest: not found",
+    "go: command not found",
+    "cargo: command not found",
+    "mvn: command not found",
+    "is not recognized as an internal or external command",
+)
+
+
+def _is_missing_test_runner(output: str) -> bool:
+    low = output.lower()
+    return any(pat in low for pat in _MISSING_RUNNER_PATTERNS)
+
+
 def cmd_test(target: str = "") -> tuple[str, bool]:
     """
     Auto-detect and run the project's test suite.
@@ -390,6 +410,12 @@ def cmd_test(target: str = "") -> tuple[str, bool]:
         )
         output   = result.stdout + result.stderr
         rc       = result.returncode
+        if rc != 0 and _is_missing_test_runner(output):
+            return (
+                f"[test] Test runner unavailable for '{runner}'.\n"
+                f"{output.strip()}\n"
+                "Install the test runner in your environment and re-run /test."
+            ), False
         failures = rc != 0 or any(sig in output for sig in fail_signals)
         return output, failures
     except subprocess.TimeoutExpired:
