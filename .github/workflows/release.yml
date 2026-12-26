@@ -69,10 +69,13 @@ jobs:
           print(f"Verified tag {tag} matches pyproject.toml")
           PY
 
-      - name: Build sdist and wheel
+      - name: Build sdist, wheel, and zip archive
         run: |
           pip install build
           python -m build
+          VERSION="${RELEASE_TAG#v}"
+          git archive --format=zip --prefix="foder-${VERSION}/" \
+            -o "dist/foder-${VERSION}.zip" HEAD
           ls -la dist/
 
       - name: Create or update GitHub Release
