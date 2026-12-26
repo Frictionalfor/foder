@@ -1,4 +1,4 @@
-# Foder — Official Windows Installer (PowerShell)
+﻿# Foder — Official Windows Installer (PowerShell)
 # Source: https://foder.vercel.app/install.ps1
 #
 # One-line install (OFFICIAL):
@@ -31,7 +31,7 @@ Write-Host ""
 # ── Detect Python 3.10+ ───────────────────────────────────────────────────────
 $Python = $null; $PyVersion = $null
 
-foreach ($cmd in @("python3.13","python3.12","python3.11","python3.10","python3","python","py")) {
+foreach ($cmd in @("python3.14","python3.13","python3.12","python3.11","python3.10","python3","python","py")) {
     if (Get-Command $cmd -ErrorAction SilentlyContinue) {
         try {
             $ver = & $cmd -c "import sys;print('.'.join(map(str,sys.version_info[:2])))" 2>$null
@@ -71,25 +71,33 @@ if (Get-Command ollama -ErrorAction SilentlyContinue) {
 }
 
 # ── Get foder source ──────────────────────────────────────────────────────────
-# OFFICIAL SOURCE ONLY: https://foder.vercel.app
-# Update source: https://github.com/Frictionalfor/foder
+# OFFICIAL SOURCE: https://foder.vercel.app
+# Release source:  https://github.com/Frictionalfor/foder
 $installDir = $PWD.Path
+$isFoderRepo = (Test-Path "pyproject.toml") -and ((Get-Content "pyproject.toml" -Raw) -match '(?m)^name\s*=\s*"foder"')
 
-if (-not (Test-Path "pyproject.toml")) {
+if (-not $isFoderRepo) {
     $installDir = "$env:USERPROFILE\.foder_src"
+    $releaseTag = "v$FODER_VERSION"
     if (Get-Command git -ErrorAction SilentlyContinue) {
         if (Test-Path "$installDir\.git") {
             Write-Info "Updating existing installation..."
             try {
-                git -C $installDir pull --rebase origin main 2>$null
+                git -C $installDir fetch origin --tags 2>$null
+                git -C $installDir checkout $releaseTag 2>$null
+                if ($LASTEXITCODE -ne 0) { git -C $installDir pull --rebase origin main 2>$null }
                 if ($LASTEXITCODE -ne 0) { git -C $installDir pull origin main 2>$null }
             } catch {
                 Write-Info "Could not update — continuing with existing version"
             }
         } else {
-            Write-Info "Fetching foder from GitHub..."
+            Write-Info "Fetching foder $releaseTag from GitHub..."
             if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
-            git clone --depth=1 $FODER_REPO $installDir
+            git clone --depth=1 --branch $releaseTag $FODER_REPO $installDir 2>$null
+            if ($LASTEXITCODE -ne 0) {
+                Write-Info "Tag $releaseTag not found — cloning main..."
+                git clone --depth=1 $FODER_REPO $installDir
+            }
         }
     } else {
         Write-Err "git not found.`n  Install Git for Windows: https://git-scm.com"
@@ -129,6 +137,7 @@ if (Get-Command foder -ErrorAction SilentlyContinue) {
     $found = $false
     $scriptDirs = @(
         "$env:APPDATA\Python\Scripts",
+        "$env:LOCALAPPDATA\Programs\Python\Python314\Scripts",
         "$env:LOCALAPPDATA\Programs\Python\Python313\Scripts",
         "$env:LOCALAPPDATA\Programs\Python\Python312\Scripts",
         "$env:LOCALAPPDATA\Programs\Python\Python311\Scripts",
