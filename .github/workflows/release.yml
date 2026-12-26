@@ -1,0 +1,92 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing git tag to release (e.g. v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Verify tests and lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run critical lint check
+        run: ruff check --select E9,F63,F7,F82 foder tests
+
+      - name: Run test suite
+        run: pytest tests/ -v
+
+  release:
+    name: Build and publish GitHub Release
+    needs: verify
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Validate tag matches pyproject.toml version
+        run: |
+          python - "$RELEASE_TAG" <<'PY'
+          import pathlib, sys, tomllib
+
+          tag = sys.argv[1]
+          if not tag.startswith("v"):
+              raise SystemExit(f"Tag must start with 'v', got: {tag}")
+          version = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          expected = f"v{version}"
+          if tag != expected:
+              raise SystemExit(f"Tag '{tag}' does not match pyproject.toml version '{expected}'")
+          print(f"Verified tag {tag} matches pyproject.toml")
+          PY
+
+      - name: Build sdist and wheel
+        run: |
+          pip install build
+          python -m build
+          ls -la dist/
+
+      - name: Create or update GitHub Release
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists; uploading assets with --clobber"
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            PRERELEASE_FLAG=""
+            if [[ "$RELEASE_TAG" == *"-"* ]]; then
+              PRERELEASE_FLAG="--prerelease"
+            fi
+            gh release create "$RELEASE_TAG" dist/* \
+              --title "Foder ${RELEASE_TAG}" \
+              --generate-notes \
+              $PRERELEASE_FLAG
+          fi
