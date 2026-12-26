@@ -2,8 +2,8 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue)](https://www.python.org/)
 [![Ollama](https://img.shields.io/badge/Ollama-Powered-green)](https://ollama.com)
-[![Tests](https://img.shields.io/badge/Tests-51%20passing-brightgreen)](https://github.com/Frictionalfor/foder/actions)
-[![License](https://img.shields.io/badge/License-MIT-lightgrey)](/LICENSE)
+[![CI](https://github.com/Frictionalfor/foder/actions/workflows/tests.yml/badge.svg)](https://github.com/Frictionalfor/foder/actions/workflows/tests.yml)
+[![License](https://img.shields.io/badge/License-MIT-lightgrey)](LICENSE)
 
 **Local AI Coding Agent — powered entirely by Ollama. No cloud. No API keys. Just code.**
 
@@ -258,7 +258,7 @@ foder > !!          # re-run last shell command
 
 ## Tools
 
-The agent has access to 11 tools:
+The agent has access to 12 tools:
 
 | Tool | Description |
 |---|---|
@@ -270,7 +270,8 @@ The agent has access to 11 tools:
 | `dir_list` | list directory contents |
 | `dir_create` | create a directory |
 | `dir_remove` | remove a directory |
-| `shell_exec` | run a shell command (sandboxed) |
+| `code_verify` | syntax and validation checks on generated code |
+| `shell_exec` | run a shell command in the workspace (blocklist-guarded) |
 | `grep_search` | search for patterns across files |
 | `git_tool` | git status, diff, log, add, commit, checkout |
 
@@ -336,12 +337,12 @@ Checks Python version, pip, PATH, `~/.foder/` structure, Ollama running status, 
 
 ## Security
 
-- All file operations are **workspace-jailed** (cannot escape the working directory)
-- Dangerous commands are blocked (`rm -rf /`, `mkfs`, `shutdown`, etc.)
-- Risky commands require confirmation
-- Shell commands run with configurable timeouts
+- All file operations are **workspace-jailed** via `foder.security.validate_path()` (cannot resolve outside the working directory)
+- Known destructive commands are blocked via `foder.security.validate_command()` (`rm -rf /`, `mkfs`, `shutdown`, etc.)
+- Risky commands require confirmation and run with configurable timeouts
 - All tool calls are logged to `~/.foder/audit.log`
 - Model is unloaded from RAM on `/exit`
+- Note: `shell_exec` uses a command blocklist rather than an OS-level sandbox — see [SECURITY.md](SECURITY.md) for the full threat model and vulnerability reporting instructions.
 
 ---
 
@@ -377,8 +378,8 @@ ollama pull qwen3.5:9b         # step up in quality
   | Engine   |  | 3 layers |  | plan>tool>verify |
   +----------+  +----------+  +-------+----------+
                                        |
-                              Tool Registry (11 tools)
-                              file + dir + git + grep + shell
+                              Tool Registry (12 tools)
+                              file + dir + verify + git + grep + shell
                                        |
                               Ollama  (local LLM, no cloud)
                               any model you have pulled
@@ -407,6 +408,7 @@ foder/
 |   +-- cli.py         --help / --update / --uninstall
 |   +-- audit.py       tool call audit logging
 |   +-- security.py    path jail + command blocklist
+|   +-- verification.py code verification helpers
 |   +-- tools/
 |       +-- registry.py     tool dispatch + aliases
 |       +-- file_read.py
@@ -417,6 +419,7 @@ foder/
 |       +-- dir_list.py
 |       +-- dir_create.py
 |       +-- dir_remove.py
+|       +-- code_verify.py
 |       +-- shell_exec.py
 |       +-- grep_search.py
 |       +-- git_tool.py
@@ -432,12 +435,16 @@ foder/
 |   +-- auth_system.json
 |   +-- database_schema.json
 |   +-- cli_tool.json
-+-- foder-website/     landing page (React + Vite + Tailwind)
++-- tests/
+|   +-- test_unit.py               unit tests (no Ollama needed)
+|   +-- test_agent_logic.py        agent logic unit tests
+|   +-- test_workspace_and_tools.py workspace & tool tests
+|   +-- test_integration.py        live agent tests (requires Ollama)
++-- .github/           CI workflow, Dependabot, PR & issue templates
++-- CONTRIBUTING.md    contributor setup and guidelines
++-- SECURITY.md        threat model and vulnerability reporting
 +-- install.sh         Linux/macOS installer
 +-- install.ps1        Windows installer
-+-- run_tests.py       live agent test suite (requires Ollama)
-+-- test_foder.py      unit test suite (no Ollama needed)
-+-- test_agent_logic.py  agent logic unit tests (no Ollama needed)
 +-- pyproject.toml
 ```
 
@@ -446,9 +453,11 @@ foder/
 ## Running Tests
 
 ```bash
-# Unit tests — no Ollama needed
-OLLAMA_MODEL=qwen3.5:9b python3 tests/test_unit.py
-OLLAMA_MODEL=qwen3.5:9b python3 tests/test_agent_logic.py
+# Install dev tooling
+pip install -e ".[dev]"
+
+# Full unit test suite — no Ollama needed
+pytest tests/ -v --cov=foder
 
 # Live agent tests — requires Ollama running
 python3 tests/test_integration.py
@@ -456,9 +465,16 @@ python3 tests/test_integration.py
 
 ## Continuous Integration
 
-[![Tests](https://github.com/Frictionalfor/foder/actions/workflows/tests.yml/badge.svg)](https://github.com/Frictionalfor/foder/actions)
+[![CI](https://github.com/Frictionalfor/foder/actions/workflows/tests.yml/badge.svg)](https://github.com/Frictionalfor/foder/actions/workflows/tests.yml)
 
-Every push runs the unit test suite on Python 3.11 and 3.13.
+Every push and pull request runs:
+- Unit tests with coverage on Python `3.10`, `3.11`, `3.12`, and `3.13`
+- Critical error linting via `ruff`
+- Source and wheel package build verification (`python -m build`)
+
+## Contributing
+
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) to get started.
 
 ## License
 
