@@ -117,28 +117,66 @@ if [ -f "pyproject.toml" ] && grep -qE '^name\s*=\s*"foder"' pyproject.toml 2>/d
   # Already inside the foder repo (local dev / CI)
   INSTALL_DIR="$PWD"
   info "Using local repository: $INSTALL_DIR"
-elif command -v git &>/dev/null; then
+else
   INSTALL_DIR="$HOME/.foder_src"
   RELEASE_TAG="v${FODER_VERSION}"
-  if [ -d "$INSTALL_DIR/.git" ]; then
-    info "Updating existing installation..."
-    git -C "$INSTALL_DIR" fetch origin --tags 2>/dev/null || true
-    git -C "$INSTALL_DIR" checkout "$RELEASE_TAG" 2>/dev/null || \
-    git -C "$INSTALL_DIR" pull --rebase origin main 2>/dev/null || \
-    git -C "$INSTALL_DIR" pull origin main 2>/dev/null || \
-    info "Could not update — continuing with existing version"
-  else
-    info "Fetching foder ${RELEASE_TAG} from $FODER_REPO..."
-    rm -rf "$INSTALL_DIR"
-    if ! git clone --depth=1 --branch "$RELEASE_TAG" "$FODER_REPO" "$INSTALL_DIR" 2>/dev/null; then
-      info "Tag ${RELEASE_TAG} not found — cloning main..."
-      git clone --depth=1 "$FODER_REPO" "$INSTALL_DIR"
+  RELEASE_ZIP_URL="${FODER_REPO}/releases/download/${RELEASE_TAG}/foder-${FODER_VERSION}.zip"
+  EXTRACTED=false
+
+  if command -v curl &>/dev/null; then
+    TMP_ZIP="$(mktemp -t foder-release.XXXXXX.zip)"
+    info "Downloading ${RELEASE_TAG} release archive..."
+    if curl -fsSL "$RELEASE_ZIP_URL" -o "$TMP_ZIP" 2>/dev/null; then
+      rm -rf "$INSTALL_DIR"
+      mkdir -p "$INSTALL_DIR"
+      if "$PYTHON" - "$TMP_ZIP" "$INSTALL_DIR" <<'PY'
+import shutil, sys, zipfile
+from pathlib import Path
+
+zip_path, dest = Path(sys.argv[1]), Path(sys.argv[2])
+with zipfile.ZipFile(zip_path) as zf:
+    tmp_extract = dest.parent / (dest.name + "_tmp")
+    if tmp_extract.exists():
+        shutil.rmtree(tmp_extract)
+    zf.extractall(tmp_extract)
+    entries = list(tmp_extract.iterdir())
+    src = entries[0] if len(entries) == 1 and entries[0].is_dir() else tmp_extract
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.move(str(src), str(dest))
+    if tmp_extract.exists():
+        shutil.rmtree(tmp_extract)
+PY
+      then
+        EXTRACTED=true
+        ok "Downloaded and extracted foder ${RELEASE_TAG}"
+      fi
+    fi
+    rm -f "$TMP_ZIP"
+  fi
+
+  if [ "$EXTRACTED" = false ]; then
+    if command -v git &>/dev/null; then
+      if [ -d "$INSTALL_DIR/.git" ]; then
+        info "Updating existing installation via git..."
+        git -C "$INSTALL_DIR" fetch origin --tags 2>/dev/null || true
+        git -C "$INSTALL_DIR" checkout "$RELEASE_TAG" 2>/dev/null || \
+        git -C "$INSTALL_DIR" pull --rebase origin main 2>/dev/null || \
+        git -C "$INSTALL_DIR" pull origin main 2>/dev/null || \
+        info "Could not update — continuing with existing version"
+      else
+        info "Fetching foder ${RELEASE_TAG} from $FODER_REPO..."
+        rm -rf "$INSTALL_DIR"
+        if ! git clone --depth=1 --branch "$RELEASE_TAG" "$FODER_REPO" "$INSTALL_DIR" 2>/dev/null; then
+          info "Tag ${RELEASE_TAG} not found — cloning main..."
+          git clone --depth=1 "$FODER_REPO" "$INSTALL_DIR"
+        fi
+      fi
+    else
+      err "Could not download release zip and git is not installed.
+  Install curl or git and retry."
     fi
   fi
-else
-  err "git not found. Install git and retry.
-  Ubuntu/Debian:  sudo apt install git
-  macOS:          brew install git"
 fi
 
 # ── Install foder ──────────────────────────────────────────────────────────────
