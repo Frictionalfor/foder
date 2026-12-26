@@ -548,25 +548,88 @@ def test_themes_all_apply_correctly():
         assert m._A2 == THEMES[key]["A2"], f"theme {key} A2 mismatch"
 
 
-# ── LLM Options ───────────────────────────────────────────────────────────────
+# ── LLM Options & Telemetry ───────────────────────────────────────────────────
 
 def test_llm_payload_includes_temperature(monkeypatch):
     import foder.config as c
     import foder.llm as llm
     captured_payload = {}
 
-    def mock_post(url, json=None, timeout=None):
-        nonlocal captured_payload
-        captured_payload = json
-        class MockResp:
-            status_code = 200
-            def raise_for_status(self): pass
-            def json(self): return {"message": {"content": "ok"}}
-        return MockResp()
+    class MockClient:
+        def post(self, url, json=None, timeout=None):
+            nonlocal captured_payload
+            captured_payload = json
+            class MockResp:
+                status_code = 200
+                def raise_for_status(self): pass
+                def json(self):
+                    return {
+                        "message": {"content": "ok"},
+                        "prompt_eval_count": 100,
+                        "prompt_eval_duration": 2_000_000_000,
+                        "eval_count": 50,
+                        "eval_duration": 1_000_000_000,
+                    }
+            return MockResp()
 
-    monkeypatch.setattr("foder.llm.httpx.post", mock_post)
+    llm.reset_session_tokens()
+    monkeypatch.setattr(llm, "_get_client", lambda: MockClient())
     res = llm.chat([{"role": "user", "content": "hi"}])
     assert res == "ok"
-    assert "options" in captured_payload
+    assert captured_payload["keep_alive"] == c.LLM_KEEP_ALIVE
     assert captured_payload["options"]["temperature"] == c.LLM_TEMPERATURE
+    assert captured_payload["options"]["num_ctx"] == c.LLM_NUM_CTX
+    assert captured_payload["options"]["num_predict"] == c.LLM_NUM_PREDICT
+
+    stats = llm.get_token_stats()
+    assert stats["last_prompt"] == 100
+    assert stats["last_response"] == 50
+    assert stats["last_prompt_tps"] == 50.0
+    assert stats["last_eval_tps"] == 50.0
+    assert stats["session_eval_tps"] == 50.0
+
+
+def test_llm_warm_up_model_ignores_errors(monkeypatch):
+    import foder.llm as llm
+
+    class FailingClient:
+        def post(self, *args, **kwargs):
+            raise RuntimeError("offline")
+
+    monkeypatch.setattr(llm, "_get_client", lambda: FailingClient())
+    llm.warm_up_model(background=False)
+
+
+def test_prompt_static_prefix_before_dynamic_context():
+    from foder.prompt import build_messages
+    content = build_messages([])[0]["content"]
+    assert content.index("AVAILABLE TOOLS:") < content.index("WORKSPACE:")
+
+
+def test_prompt_git_context_cache_and_invalidation(monkeypatch):
+    import subprocess
+    import foder.prompt as p
+
+    calls = 0
+
+    def fake_check_output(cmd, **kwargs):
+        nonlocal calls
+        calls += 1
+        if "rev-parse" in cmd:
+            return b"main\n"
+        if "status" in cmd:
+            return b" M app.py\n"
+        return b"abc1234 feat: init\n"
+
+    monkeypatch.setattr(subprocess, "check_output", fake_check_output)
+    p.invalidate_git_cache()
+    first = p._get_git_context()
+    second = p._get_git_context()
+    assert first == second
+    assert "branch: main" in first
+    assert calls == 3
+
+    p.invalidate_git_cache()
+    p._get_git_context()
+    assert calls == 6
 
