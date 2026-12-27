@@ -43,10 +43,6 @@ You are Foder, an autonomous local AI coding agent operating directly on the use
 You act immediately by calling tools — no conversational filler, no dumping code into chat.
 All code must be created or modified as files inside the workspace.
 
-WORKSPACE: {workspace}
-{project_context}
-{memory_block}
-{git_context}
 CORE RULES:
 - When asked to create, write, or implement a program → emit file_write with COMPLETE working code immediately
 - When the user asks to create or write code, only emit file_write. Do NOT execute speculative shell commands unless the user explicitly requested running or testing the code.
@@ -83,28 +79,59 @@ EXAMPLES:
 4. Modify existing file:
 {{"tool": "file_edit", "parameters": {{"path": "math_utils.py", "old_str": "def multiply(a, b):\\n    return a * b", "new_str": "def multiply(a, b):\\n    return a * b\\n\\ndef power(a, b):\\n    return a ** b"}}}}
 
-{custom_instructions}
 AVAILABLE TOOLS:
 {tools}
+
+WORKSPACE: {workspace}
+{custom_instructions}
+{project_context}
+{memory_block}
+{git_context}
 """
 
-# ── Git context helper ────────────────────────────────────────────────────────
+# ── Git context helper (TTL-cached for lower per-turn latency) ────────────────
+
+_GIT_CACHE_TTL_SEC = 5.0
+_git_cache_workspace: str = ""
+_git_cache_value: str = ""
+_git_cache_ts: float = 0.0
+
+
+def invalidate_git_cache() -> None:
+    """Clear the cached git context so the next prompt refreshes it."""
+    global _git_cache_workspace, _git_cache_value, _git_cache_ts
+    _git_cache_workspace = ""
+    _git_cache_value = ""
+    _git_cache_ts = 0.0
+
 
 def _get_git_context() -> str:
-    """Return a compact git context string or empty string."""
+    """Return a compact git context string (TTL-cached per workspace)."""
+    import time as _time
+
+    global _git_cache_workspace, _git_cache_value, _git_cache_ts
+    ws_key = str(config.WORKSPACE)
+    now = _time.monotonic()
+    if (
+        _git_cache_workspace == ws_key
+        and _git_cache_ts > 0.0
+        and (now - _git_cache_ts) < _GIT_CACHE_TTL_SEC
+    ):
+        return _git_cache_value
+
     try:
         import subprocess as _sp
         branch = _sp.check_output(
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=str(config.WORKSPACE), stderr=_sp.DEVNULL, timeout=2
+            cwd=ws_key, stderr=_sp.DEVNULL, timeout=2
         ).decode().strip()
         status = _sp.check_output(
             ["git", "status", "--short"],
-            cwd=str(config.WORKSPACE), stderr=_sp.DEVNULL, timeout=2
+            cwd=ws_key, stderr=_sp.DEVNULL, timeout=2
         ).decode().strip()
         last = _sp.check_output(
             ["git", "log", "--oneline", "-1"],
-            cwd=str(config.WORKSPACE), stderr=_sp.DEVNULL, timeout=2
+            cwd=ws_key, stderr=_sp.DEVNULL, timeout=2
         ).decode().strip()
         parts = [f"branch: {branch}"]
         if last:
@@ -112,9 +139,14 @@ def _get_git_context() -> str:
         if status:
             changed = len(status.splitlines())
             parts.append(f"changed files: {changed}")
-        return "GIT: " + "  ".join(parts) + "\n"
+        result = "GIT: " + "  ".join(parts) + "\n"
     except Exception:
-        return ""
+        result = ""
+
+    _git_cache_workspace = ws_key
+    _git_cache_value = result
+    _git_cache_ts = now
+    return result
 
 
 def _get_project_context() -> str:

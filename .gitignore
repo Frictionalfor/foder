@@ -26,6 +26,8 @@ timepass/
 
 # ── Test / CI artifacts ────────────────────────────────────────────────────────
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
 .benchmarks/
 htmlcov/
 .coverage
@@ -35,6 +37,7 @@ coverage.xml
 # ── Editors ────────────────────────────────────────────────────────────────────
 .vscode/
 .idea/
+.cph/
 *.swp
 *.swo
 *~

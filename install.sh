@@ -39,8 +39,8 @@ sep
 echo ""
 
 # ── Security: source verification ─────────────────────────────────────────────
-# This script may only be run from the official source or local repo.
-# No third-party mirrors. No GitHub cloning for install.
+# Official installer hosted at https://foder.vercel.app/install.sh
+# Installs the latest tagged release from https://github.com/Frictionalfor/foder
 
 # ── Detect OS ──────────────────────────────────────────────────────────────────
 OS="$(uname -s 2>/dev/null || echo unknown)"
@@ -54,7 +54,7 @@ info "Platform: $OS ($ARCH)"
 
 # ── Check Python 3.10+ ─────────────────────────────────────────────────────────
 PYTHON=""
-for cmd in python3.13 python3.12 python3.11 python3.10 python3; do
+for cmd in python3.14 python3.13 python3.12 python3.11 python3.10 python3; do
   if command -v "$cmd" &>/dev/null; then
     RAW_VER="$("$cmd" -c 'import sys;print(".".join(map(str,sys.version_info[:2])))'  2>/dev/null || echo "0.0")"
     MAJ="${RAW_VER%%.*}"; MIN="${RAW_VER#*.}"; MIN="${MIN%%.*}"
@@ -81,6 +81,19 @@ if ! "$PYTHON" -m pip --version &>/dev/null; then
 fi
 ok "pip available"
 
+prompt_yes_no() {
+  local prompt="$1" default="${2:-N}" reply=""
+  if [ -r /dev/tty ]; then
+    read -rp "$prompt" reply </dev/tty || reply=""
+  elif [ -t 0 ]; then
+    read -rp "$prompt" reply || reply=""
+  else
+    reply="$default"
+  fi
+  echo ""
+  printf '%s' "${reply:-$default}"
+}
+
 # ── Check Ollama ───────────────────────────────────────────────────────────────
 if command -v ollama &>/dev/null; then
   OLLAMA_VER="$(ollama --version 2>/dev/null | head -1 || echo 'unknown')"
@@ -91,35 +104,79 @@ else
   echo "  Foder requires Ollama to run local LLMs."
   echo -e "  Install: ${CYN}https://ollama.com${RST}"
   echo ""
-  read -rp "  Continue without Ollama? [y/N] " REPLY; echo ""
+  REPLY="$(prompt_yes_no "  Continue without Ollama? [y/N] " "N")"
   [[ "$REPLY" =~ ^[Yy]$ ]] || { echo "  Install Ollama first, then re-run."; exit 1; }
 fi
 
 # ── Get foder source ───────────────────────────────────────────────────────────
-# OFFICIAL SOURCE ONLY: https://foder.vercel.app
-# Update source: https://github.com/Frictionalfor/foder
+# OFFICIAL SOURCE: https://foder.vercel.app
+# Release source:  https://github.com/Frictionalfor/foder
 INSTALL_DIR=""
 
-if [ -f "pyproject.toml" ] && grep -q '"foder"' pyproject.toml 2>/dev/null; then
-  # Already inside the repo (local dev / CI)
+if [ -f "pyproject.toml" ] && grep -qE '^name\s*=\s*"foder"' pyproject.toml 2>/dev/null; then
+  # Already inside the foder repo (local dev / CI)
   INSTALL_DIR="$PWD"
   info "Using local repository: $INSTALL_DIR"
-elif command -v git &>/dev/null; then
-  INSTALL_DIR="$HOME/.foder_src"
-  if [ -d "$INSTALL_DIR/.git" ]; then
-    info "Updating existing installation..."
-    git -C "$INSTALL_DIR" pull --rebase origin main 2>/dev/null || \
-    git -C "$INSTALL_DIR" pull origin main 2>/dev/null || \
-    info "Could not update — continuing with existing version"
-  else
-    info "Fetching foder from $FODER_REPO..."
-    rm -rf "$INSTALL_DIR"
-    git clone --depth=1 "$FODER_REPO" "$INSTALL_DIR"
-  fi
 else
-  err "git not found. Install git and retry.
-  Ubuntu/Debian:  sudo apt install git
-  macOS:          brew install git"
+  INSTALL_DIR="$HOME/.foder_src"
+  RELEASE_TAG="v${FODER_VERSION}"
+  RELEASE_ZIP_URL="${FODER_REPO}/releases/download/${RELEASE_TAG}/foder-${FODER_VERSION}.zip"
+  EXTRACTED=false
+
+  if command -v curl &>/dev/null; then
+    TMP_ZIP="$(mktemp -t foder-release.XXXXXX.zip)"
+    info "Downloading ${RELEASE_TAG} release archive..."
+    if curl -fsSL "$RELEASE_ZIP_URL" -o "$TMP_ZIP" 2>/dev/null; then
+      rm -rf "$INSTALL_DIR"
+      mkdir -p "$INSTALL_DIR"
+      if "$PYTHON" - "$TMP_ZIP" "$INSTALL_DIR" <<'PY'
+import shutil, sys, zipfile
+from pathlib import Path
+
+zip_path, dest = Path(sys.argv[1]), Path(sys.argv[2])
+with zipfile.ZipFile(zip_path) as zf:
+    tmp_extract = dest.parent / (dest.name + "_tmp")
+    if tmp_extract.exists():
+        shutil.rmtree(tmp_extract)
+    zf.extractall(tmp_extract)
+    entries = list(tmp_extract.iterdir())
+    src = entries[0] if len(entries) == 1 and entries[0].is_dir() else tmp_extract
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.move(str(src), str(dest))
+    if tmp_extract.exists():
+        shutil.rmtree(tmp_extract)
+PY
+      then
+        EXTRACTED=true
+        ok "Downloaded and extracted foder ${RELEASE_TAG}"
+      fi
+    fi
+    rm -f "$TMP_ZIP"
+  fi
+
+  if [ "$EXTRACTED" = false ]; then
+    if command -v git &>/dev/null; then
+      if [ -d "$INSTALL_DIR/.git" ]; then
+        info "Updating existing installation via git..."
+        git -C "$INSTALL_DIR" fetch origin --tags 2>/dev/null || true
+        git -C "$INSTALL_DIR" checkout "$RELEASE_TAG" 2>/dev/null || \
+        git -C "$INSTALL_DIR" pull --rebase origin main 2>/dev/null || \
+        git -C "$INSTALL_DIR" pull origin main 2>/dev/null || \
+        info "Could not update — continuing with existing version"
+      else
+        info "Fetching foder ${RELEASE_TAG} from $FODER_REPO..."
+        rm -rf "$INSTALL_DIR"
+        if ! git clone --depth=1 --branch "$RELEASE_TAG" "$FODER_REPO" "$INSTALL_DIR" 2>/dev/null; then
+          info "Tag ${RELEASE_TAG} not found — cloning main..."
+          git clone --depth=1 "$FODER_REPO" "$INSTALL_DIR"
+        fi
+      fi
+    else
+      err "Could not download release zip and git is not installed.
+  Install curl or git and retry."
+    fi
+  fi
 fi
 
 # ── Install foder ──────────────────────────────────────────────────────────────
@@ -171,8 +228,8 @@ if command -v ollama &>/dev/null; then
   if ! ollama list 2>/dev/null | grep -q "qwen2.5-coder"; then
     echo ""
     echo -e "  ${DIM}Recommended starter model: qwen2.5-coder:3b (~2GB)${RST}"
-    read -rp "  Pull it now? [Y/n] " REPLY; echo ""
-    if [[ "$REPLY" =~ ^[Yy]?$ ]]; then
+    REPLY="$(prompt_yes_no "  Pull it now? [Y/n] " "N")"
+    if [[ "$REPLY" =~ ^[Yy]$ ]]; then
       info "Pulling qwen2.5-coder:3b..."
       ollama pull qwen2.5-coder:3b && ok "Model ready — this is your default coding model"
     fi

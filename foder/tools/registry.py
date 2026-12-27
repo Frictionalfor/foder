@@ -139,6 +139,12 @@ TOOL_SCHEMAS: list[dict] = [
 ]
 
 
+_MUTATING_TOOLS = {
+    "file_write", "file_edit", "file_delete", "file_rename",
+    "dir_create", "dir_remove", "git_tool", "shell_exec",
+}
+
+
 def dispatch(tool_name: str, parameters: dict) -> str:
     """
     Validate and execute a tool call.
@@ -172,6 +178,13 @@ def dispatch(tool_name: str, parameters: dict) -> str:
         result = f"[error] Invalid parameters for tool '{canonical}': {e}"
     except Exception as e:
         result = f"[error] Tool '{canonical}' raised an exception: {type(e).__name__}: {e}"
+
+    if canonical in _MUTATING_TOOLS:
+        try:
+            from foder.prompt import invalidate_git_cache
+            invalidate_git_cache()
+        except Exception:
+            pass
 
     try:
         from foder.audit import log_action

@@ -56,6 +56,9 @@ MAX_ITERATIONS: int  = int(os.environ.get("FODER_MAX_ITER", "20"))
 SHELL_TIMEOUT: int   = int(os.environ.get("FODER_SHELL_TIMEOUT", "30"))
 LLM_TIMEOUT: float   = float(os.environ.get("FODER_LLM_TIMEOUT", "600"))
 LLM_TEMPERATURE: float = float(os.environ.get("FODER_LLM_TEMPERATURE", "0.1"))
+LLM_NUM_CTX: int     = int(os.environ.get("FODER_NUM_CTX", "8192"))
+LLM_NUM_PREDICT: int = int(os.environ.get("FODER_NUM_PREDICT", "2048"))
+LLM_KEEP_ALIVE: str  = os.environ.get("FODER_KEEP_ALIVE", "30m")
 
 # ── Custom instructions ───────────────────────────────────────────────────────
 
@@ -90,6 +93,7 @@ def load_project_config() -> None:
     """
     global OLLAMA_MODEL, OLLAMA_BASE_URL, MAX_ITERATIONS
     global SHELL_TIMEOUT, LLM_TIMEOUT, CUSTOM_INSTRUCTIONS, INDEXING_ENABLED
+    global LLM_NUM_CTX, LLM_NUM_PREDICT, LLM_KEEP_ALIVE
 
     # Auto-detect best available model if still at factory default
     if not os.environ.get("OLLAMA_MODEL"):
@@ -118,6 +122,12 @@ def load_project_config() -> None:
         CUSTOM_INSTRUCTIONS = data.get("instructions", CUSTOM_INSTRUCTIONS)
     if not os.environ.get("FODER_INDEXING"):
         INDEXING_ENABLED = bool(data.get("indexing", INDEXING_ENABLED))
+    if not os.environ.get("FODER_NUM_CTX") and "num_ctx" in data:
+        LLM_NUM_CTX = int(data["num_ctx"])
+    if not os.environ.get("FODER_NUM_PREDICT") and "num_predict" in data:
+        LLM_NUM_PREDICT = int(data["num_predict"])
+    if not os.environ.get("FODER_KEEP_ALIVE") and "keep_alive" in data:
+        LLM_KEEP_ALIVE = str(data["keep_alive"])
 
 
 def load_user_preferences() -> dict:
