@@ -96,31 +96,81 @@ def skills_summary() -> str:
 
 # ── Intent detection ──────────────────────────────────────────────────────────
 
+import re as _re
+
+_GENERIC_SKILL_TOKENS = {
+    "a", "an", "the", "and", "or", "with", "for", "to", "in", "on", "of", "my",
+    "app", "apps", "project", "site", "web", "tool", "system", "build", "create",
+    "make", "write", "add", "new", "using", "based", "from", "like", "server",
+    "backend", "frontend", "api", "rest", "code", "script", "data", "python",
+    "javascript", "typescript", "nodejs", "js", "ts", "sql",
+}
+
+
+def _tokenize_intent(text: str) -> set[str]:
+    return set(_re.findall(r"[a-z0-9]+(?:[.\-][a-z0-9]+)*", text.lower()))
+
+
 def detect_skill(user_input: str) -> dict | None:
     """
-    Auto-detect the best skill for a user request based on intent_keywords.
+    Auto-detect the best skill for a user request using phrase, word-boundary,
+    keyword-token overlap, and tag matching.
 
     Returns the skill dict if a match is found with high enough confidence,
     else None (agent runs without a skill).
 
     Scoring:
-    - Each matched keyword scores 1 point.
-    - Exact phrase match scores 3 points.
+    - Exact multi-word phrase match in intent_keywords: +4 points.
+    - Exact single-word keyword match (word boundary): +2 points.
+    - Distinctive token overlap with a multi-word keyword: +1 per keyword.
+    - Distinctive tag match: +1 point.
     - Skill with highest score wins if score >= 2.
     """
-    text   = user_input.lower()
+    text = user_input.lower()
+    tokens = _tokenize_intent(text)
     skills = list_skills()
     best_score = 0
+    best_pos = len(text) + 1
     best_skill = None
 
     for skill in skills:
         score = 0
+        earliest_pos = len(text) + 1
         for kw in skill.get("intent_keywords", []):
-            kw_lower = kw.lower()
-            if kw_lower in text:
-                score += 3 if " " in kw_lower else 1  # phrase match scores more
-        if score > best_score:
+            kw_lower = kw.lower().strip()
+            if not kw_lower:
+                continue
+            if " " in kw_lower:
+                idx = text.find(kw_lower)
+                if idx != -1:
+                    score += 4
+                    earliest_pos = min(earliest_pos, idx)
+                else:
+                    kw_tokens = _tokenize_intent(kw_lower) - _GENERIC_SKILL_TOKENS
+                    overlap = kw_tokens & tokens
+                    if overlap:
+                        score += 1
+                        for tok in overlap:
+                            m = _re.search(rf"(?<![a-z0-9]){_re.escape(tok)}(?![a-z0-9])", text)
+                            if m:
+                                earliest_pos = min(earliest_pos, m.start())
+            else:
+                m = _re.search(rf"(?<![a-z0-9]){_re.escape(kw_lower)}(?![a-z0-9])", text)
+                if m:
+                    score += 2
+                    earliest_pos = min(earliest_pos, m.start())
+
+        for tag in skill.get("tags", []):
+            t = tag.lower().strip()
+            if t and t not in _GENERIC_SKILL_TOKENS and t in tokens:
+                score += 1
+                m = _re.search(rf"(?<![a-z0-9]){_re.escape(t)}(?![a-z0-9])", text)
+                if m:
+                    earliest_pos = min(earliest_pos, m.start())
+
+        if score > best_score or (score == best_score and score > 0 and earliest_pos < best_pos):
             best_score = score
+            best_pos = earliest_pos
             best_skill = skill
 
     if best_score >= 2:

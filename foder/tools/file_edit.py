@@ -109,6 +109,12 @@ def execute(path: str, old_str: str, new_str: str) -> str:
     if not target.is_file():
         return f"[error] Path is not a file: {path}"
 
+    if old_str == new_str:
+        return (
+            f"[error] No-op edit rejected: old_str and new_str are identical in {path}. "
+            "No changes were made."
+        )
+
     try:
         content = target.read_text(encoding="utf-8", errors="replace")
     except Exception as e:
@@ -163,6 +169,12 @@ def execute(path: str, old_str: str, new_str: str) -> str:
         start, end    = bounds
         new_content   = content[:start] + new_str + content[end:]
         match_type    = " (normalized whitespace)"
+
+    if new_content == content:
+        return (
+            f"[error] No-op edit rejected: replacement produced identical content in {path}. "
+            "No changes were made."
+        )
 
     try:
         target.write_text(new_content, encoding="utf-8")
