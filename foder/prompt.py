@@ -227,7 +227,8 @@ def build_review_prompt(files_content: dict[str, str]) -> str:
     files_content: {filename: content}
     """
     parts = [
-        "CODE REVIEW MODE — Analyze the following code and produce an actionable report.\n\n",
+        "CODE REVIEW MODE — Analyze the following code and produce an actionable report.\n"
+        "READ-ONLY: Do NOT modify, write, edit, or delete any files. Do NOT emit tool calls.\n\n",
         "Review for:\n",
         "- Bugs and logic errors\n",
         "- Security vulnerabilities\n",

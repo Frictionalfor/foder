@@ -548,6 +548,107 @@ def test_themes_all_apply_correctly():
         assert m._A2 == THEMES[key]["A2"], f"theme {key} A2 mismatch"
 
 
+# ── Live-test bug regressions ─────────────────────────────────────────────────
+
+def test_audit_log_recorded_on_tool_dispatch(monkeypatch):
+    import foder.config as c
+    from foder.audit import read_recent
+    from foder.tools.registry import dispatch
+
+    with tempfile.TemporaryDirectory() as d:
+        orig_ws, orig_log = c.WORKSPACE, c.LOG_FILE
+        c.WORKSPACE = Path(d)
+        c.LOG_FILE = Path(d) / "audit.log"
+        try:
+            dispatch("file_write", {"path": "hello.txt", "content": "hi"})
+            entries = read_recent(5)
+            assert len(entries) == 1
+            assert entries[0]["tool"] == "file_write"
+            assert entries[0]["status"] == "ok"
+        finally:
+            c.WORKSPACE, c.LOG_FILE = orig_ws, orig_log
+
+
+def test_file_edit_rejects_noop_edit():
+    import foder.config as c
+    from foder.tools import file_edit
+
+    with tempfile.TemporaryDirectory() as d:
+        orig_ws = c.WORKSPACE
+        c.WORKSPACE = Path(d)
+        try:
+            fp = Path(d) / "app.py"
+            fp.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+            res = file_edit.execute("app.py", "def add(a, b):", "def add(a, b):")
+            assert res.startswith("[error]")
+            assert "no-op" in res.lower()
+        finally:
+            c.WORKSPACE = orig_ws
+
+
+def test_review_prompt_is_read_only():
+    from foder.prompt import build_review_prompt
+    prompt = build_review_prompt({"app.py": "print(1)\n"})
+    assert "READ-ONLY" in prompt
+    assert "Do NOT modify" in prompt
+
+
+def test_cmd_test_reports_missing_runner_without_failure(monkeypatch):
+    import subprocess
+    import foder.config as c
+    from foder.commands import cmd_test
+
+    with tempfile.TemporaryDirectory() as d:
+        orig_ws = c.WORKSPACE
+        c.WORKSPACE = Path(d)
+        (Path(d) / "test_demo.py").write_text("def test_ok(): pass\n", encoding="utf-8")
+
+        class FakeProc:
+            returncode = 1
+            stdout = ""
+            stderr = "/usr/bin/python3: No module named pytest\n"
+
+        monkeypatch.setattr(subprocess, "run", lambda *a, **kw: FakeProc())
+        try:
+            out, had_failures = cmd_test()
+            assert had_failures is False
+            assert out.startswith("[test]")
+            assert "unavailable" in out.lower()
+        finally:
+            c.WORKSPACE = orig_ws
+
+
+def test_session_history_is_scoped_per_workspace():
+    import foder.config as c
+    import foder.main as m
+
+    with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:
+        orig_ws, orig_dir = c.WORKSPACE, m._HISTORY_DIR
+        m._HISTORY_DIR = Path(d1) / ".foder"
+        try:
+            c.WORKSPACE = Path(d1)
+            m._save_session([{"role": "user", "content": "ws1 message"}])
+            assert m._load_session() == [{"role": "user", "content": "ws1 message"}]
+
+            c.WORKSPACE = Path(d2)
+            assert m._load_session() == []
+        finally:
+            c.WORKSPACE, m._HISTORY_DIR = orig_ws, orig_dir
+
+
+def test_skill_detection_matches_natural_react_phrasing():
+    from foder.skills import detect_skill
+
+    skill_dash = detect_skill("build a react dashboard with auth")
+    assert skill_dash is not None and skill_dash["name"] == "react_app"
+
+    skill_vite = detect_skill("build a react app with vite")
+    assert skill_vite is not None and skill_vite["name"] == "react_app"
+
+    assert detect_skill("what is python") is None
+    assert detect_skill("fix the typo in README.md") is None
+
+
 # ── LLM Options & Telemetry ───────────────────────────────────────────────────
 
 def test_llm_payload_includes_temperature(monkeypatch):

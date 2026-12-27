@@ -186,6 +186,12 @@ def dispatch(tool_name: str, parameters: dict) -> str:
         except Exception:
             pass
 
+    try:
+        from foder.audit import log_action
+        log_action(canonical, parameters, result)
+    except Exception:
+        pass
+
     return result
 
 
